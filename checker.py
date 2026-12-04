@@ -12,9 +12,14 @@ import re
 SUPPORTED = "SUPPORTED"
 PARTIAL = "PARTIAL"
 UNSUPPORTED = "UNSUPPORTED"
+CONTRADICTED = "CONTRADICTED"
+OFF_TOPIC = "OFF_TOPIC"
 
-HIGH_OVERLAP = 0.75
+HIGH_OVERLAP = 1.00
 SOME_OVERLAP = 0.50
+OFF_TOPIC_OVERLAP = 0.10
+CONTRADICTION_OVERLAP = 0.75
+REQUIRED_COVERAGE = 0.75
 
 STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "for",
@@ -25,6 +30,14 @@ HARD_UNITS = {
     "day", "days", "week", "weeks", "month", "months", "year", "years",
     "hour", "hours", "percent", "usd", "dollar", "dollars",
 }
+NEGATIONS = {"not", "no", "never", "cannot", "can't", "non-refundable"}
+FILLER = {"hello", "hi", "hey", "thank", "thanks", "please"}
+REQUIRED_FACTS = (
+    "Customers may request a return within 14 days of delivery.",
+    "Returned items must be unused.",
+    "Final-sale items cannot be returned.",
+    "Approved refunds are issued within 5 business days after inspection.",
+)
 
 
 @dataclass(frozen=True)
@@ -64,6 +77,34 @@ def hard_facts(text: str) -> set[str]:
     return {w for w in words(text) if any(c.isdigit() for c in w) or w in HARD_UNITS}
 
 
+def is_negative(text: str) -> bool:
+    return bool(set(words(text)) & NEGATIONS)
+
+
+def is_filler(text: str) -> bool:
+    return bool(words(text)) and set(words(text)) <= FILLER | STOPWORDS
+
+
+def find_missing_required(reference: str, answer: str) -> list[str]:
+    """Return required policy sentences not closely covered by any answer claim."""
+    available = set(split_sentences(reference))
+    answer_claims = split_sentences(answer)
+    missing = []
+    for fact in REQUIRED_FACTS:
+        if fact not in available:
+            continue
+        fact_words = content_words(fact)
+        covered = any(
+            len(fact_words & content_words(claim)) / len(fact_words) >= REQUIRED_COVERAGE
+            and hard_facts(fact) <= hard_facts(claim)
+            and is_negative(fact) == is_negative(claim)
+            for claim in answer_claims
+        )
+        if not covered:
+            missing.append(fact)
+    return missing
+
+
 def check_answer(reference: str, answer: str) -> list[ClaimResult]:
     """Classify each answer sentence against its closest reference sentence."""
     references = split_sentences(reference)
@@ -75,6 +116,8 @@ def check_answer(reference: str, answer: str) -> list[ClaimResult]:
 
     results = []
     for claim in claims:
+        if is_filler(claim):
+            continue
         claim_words = content_words(claim)
         ranked = []
         for sentence in references:
@@ -84,7 +127,15 @@ def check_answer(reference: str, answer: str) -> list[ClaimResult]:
             ranked.append((overlap, jaccard, sentence))
         overlap, _, evidence = max(ranked, key=lambda item: item[:2])
         missing_facts = hard_facts(claim) - hard_facts(evidence)
-        if overlap >= HIGH_OVERLAP and not missing_facts:
+        conflicting_facts = bool(missing_facts and hard_facts(evidence))
+        conflicting_negation = is_negative(claim) != is_negative(evidence)
+        if overlap >= CONTRADICTION_OVERLAP and (conflicting_facts or conflicting_negation):
+            verdict = CONTRADICTED
+            reason = "The closest policy sentence conflicts on a hard fact or negation."
+        elif overlap < OFF_TOPIC_OVERLAP:
+            verdict = OFF_TOPIC
+            reason = "The claim has almost no content overlap with the policy."
+        elif overlap >= HIGH_OVERLAP and not missing_facts:
             verdict = SUPPORTED
             reason = "The reference sentence covers the claim and its hard facts."
         elif overlap >= SOME_OVERLAP:
@@ -116,17 +167,27 @@ def main() -> None:
     parser.add_argument("--answer", type=Path)
     parser.add_argument("--json", action="store_true", help="Print results as JSON")
     parser.add_argument("--demo", action="store_true", help="Run all bundled answers")
+    parser.add_argument("--missing", action="store_true", help="Show omitted required facts")
     args = parser.parse_args()
     if args.demo:
         policy = (Path(__file__).parent / "examples" / "policy.txt").read_text(encoding="utf-8")
         for path in sorted((Path(__file__).parent / "examples").glob("answer_*.txt")):
             print(f"\n=== {path.name} ===")
-            print(report(check_answer(policy, path.read_text(encoding="utf-8"))))
+            answer = path.read_text(encoding="utf-8")
+            print(report(check_answer(policy, answer)))
+            if args.missing:
+                print("Missing required facts: " + "; ".join(find_missing_required(policy, answer)))
         return
     if not args.reference or not args.answer:
         parser.error("--reference and --answer are required unless --demo is used")
-    results = check_answer(args.reference.read_text(encoding="utf-8"), args.answer.read_text(encoding="utf-8"))
-    print(json.dumps([asdict(result) for result in results], indent=2) if args.json else report(results))
+    reference = args.reference.read_text(encoding="utf-8")
+    answer = args.answer.read_text(encoding="utf-8")
+    results = check_answer(reference, answer)
+    missing = find_missing_required(reference, answer) if args.missing else None
+    payload = {"claims": [asdict(result) for result in results], "missing_required": missing} if args.missing else [asdict(result) for result in results]
+    print(json.dumps(payload, indent=2) if args.json else report(results))
+    if args.missing and not args.json:
+        print("Missing required facts: " + "; ".join(missing))
 
 
 if __name__ == "__main__":
