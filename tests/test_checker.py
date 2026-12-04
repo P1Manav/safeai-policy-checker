@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from checker import CONTRADICTED, OFF_TOPIC, PARTIAL, SUPPORTED, UNSUPPORTED, check_answer, find_missing_required
+from checker import CONTRADICTED, OFF_TOPIC, PARTIAL, SUPPORTED, UNSUPPORTED, check_answer, find_missing_required, split_claims
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -54,6 +54,50 @@ class CheckerTests(unittest.TestCase):
         answer = (EXAMPLES / "answer_contradicts.txt").read_text(encoding="utf-8")
         self.assertEqual([CONTRADICTED, CONTRADICTED], [r.verdict for r in check_answer(POLICY, answer)])
 
+    def test_combined_supported_and_contradicted_claims(self):
+        answer = (EXAMPLES / "answer_combined.txt").read_text(encoding="utf-8")
+        results = check_answer(POLICY, answer)
+        self.assertEqual([SUPPORTED, CONTRADICTED], [r.verdict for r in results])
+        self.assertEqual("Returned items are not required to have original packaging.", results[1].claim)
+
+    def test_negation_does_not_contradict_another_subject_or_added_detail(self):
+        self.assertNotEqual(CONTRADICTED,
+                            check_answer(POLICY, "Returned items are not damaged.")[0].verdict)
+        self.assertNotEqual(CONTRADICTED,
+                            check_answer(POLICY, "Approved refunds are not issued by a bank.")[0].verdict)
+        self.assertEqual(CONTRADICTED,
+                         check_answer(POLICY, "Digital gift cards are refundable.")[0].verdict)
+
+    def test_pronoun_subject_does_not_hide_final_sale_conflict(self):
+        self.assertEqual(CONTRADICTED,
+                         check_answer(POLICY, "You can return final-sale items.")[0].verdict)
+        self.assertEqual(SUPPORTED,
+                         check_answer(POLICY, "You cannot return final-sale items.")[0].verdict)
+
+    def test_permission_is_not_a_guarantee(self):
+        claim = "Customers will request a return within 14 days of delivery."
+        self.assertNotEqual(SUPPORTED, check_answer(POLICY, claim)[0].verdict)
+
+    def test_after_window_contradicts_within_window(self):
+        claim = "Customers may request a return after 14 days of delivery."
+        result = check_answer(POLICY, claim)[0]
+        self.assertEqual(CONTRADICTED, result.verdict)
+        self.assertEqual("The closest policy sentence conflicts on the time window.", result.reason)
+
+    def test_independent_clauses_and_semicolons(self):
+        answer = ("Customers may request a return within two weeks of delivery "
+                  "and approved refunds are issued within five business days after inspection.")
+        self.assertEqual([SUPPORTED, SUPPORTED], [r.verdict for r in check_answer(POLICY, answer)])
+        answer = "Returned items must be unused; final-sale items cannot be returned."
+        self.assertEqual([SUPPORTED, SUPPORTED], [r.verdict for r in check_answer(POLICY, answer)])
+
+    def test_noun_phrase_is_not_split(self):
+        self.assertEqual(1, len(split_claims("Returns and refunds are handled by email.")))
+
+    def test_shared_must_be_condition_is_split(self):
+        answer = "Returned items must be unused and in their original packaging."
+        self.assertEqual([SUPPORTED, SUPPORTED], [r.verdict for r in check_answer(POLICY, answer)])
+
     def test_offtopic_example(self):
         answer = (EXAMPLES / "answer_offtopic.txt").read_text(encoding="utf-8")
         self.assertEqual([OFF_TOPIC, SUPPORTED], [r.verdict for r in check_answer(POLICY, answer)])
@@ -61,6 +105,8 @@ class CheckerTests(unittest.TestCase):
     def test_missing_required_facts(self):
         answer = (EXAMPLES / "answer_supported.txt").read_text(encoding="utf-8")
         self.assertEqual(["Final-sale items cannot be returned."], find_missing_required(POLICY, answer))
+        self.assertIn("Customers may request a return within 14 days of delivery.",
+                      find_missing_required(POLICY, "Customers may request a return after 14 days of delivery."))
 
     def test_demo_json(self):
         checker = EXAMPLES.parent / "checker.py"
@@ -69,7 +115,7 @@ class CheckerTests(unittest.TestCase):
             capture_output=True, text=True, check=True,
         )
         cases = json.loads(completed.stdout)
-        self.assertEqual(5, len(cases))
+        self.assertEqual(6, len(cases))
         supported = next(case for case in cases if case["name"] == "answer_supported.txt")
         self.assertEqual([SUPPORTED, SUPPORTED, SUPPORTED],
                          [claim["verdict"] for claim in supported["claims"]])

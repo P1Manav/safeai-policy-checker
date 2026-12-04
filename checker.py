@@ -22,9 +22,9 @@ CONTRADICTION_OVERLAP = 0.75
 REQUIRED_COVERAGE = 0.75
 
 STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "for",
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "for",
     "from", "i", "in", "is", "it", "my", "of", "on", "or", "our", "the",
-    "their", "to", "we", "will", "with", "you", "your",
+    "their", "to", "we", "with", "you", "your",
 }
 HARD_UNITS = {
     "day", "days", "week", "weeks", "month", "months", "year", "years",
@@ -39,7 +39,11 @@ NUMBER_WORDS = {
 }
 DURATION_UNITS = {"day", "days", "week", "weeks"}
 NEGATIONS = {"not", "no", "never", "cannot", "can't", "non-refundable"}
+STANCE_WORDS = {"not", "no", "never", "cannot", "can't",
+                "must", "may", "should", "will", "can", "requir", "have", "has"}
 FILLER = {"hello", "hi", "hey", "thank", "thanks", "please"}
+AUXILIARY = re.compile(r"\b(?:am|are|is|was|were|be|can|cannot|can't|could|may|might|must|shall|should|will|would)\b", re.I)
+CLAUSE_SEPARATOR = re.compile(r"\s*;\s*|\s+and\s+", re.I)
 REQUIRED_FACTS = (
     "Customers may request a return within 14 days of delivery.",
     "Returned items must be unused.",
@@ -57,12 +61,42 @@ class ClaimResult:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Keep sentence-level claims; do not guess whether 'and' joins two claims."""
+    """Split policy text into sentences without altering its claims."""
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if part.strip()]
 
 
+def split_claims(text: str) -> list[str]:
+    """Split joined clauses only when both have a recognizable predicate."""
+    claims = []
+    for sentence in split_sentences(text):
+        body = sentence.rstrip(".!? ")
+        for separator in CLAUSE_SEPARATOR.finditer(body):
+            left, right = body[:separator.start()].strip(), body[separator.end():].strip()
+            left_aux = AUXILIARY.search(left)
+            right_aux = AUXILIARY.search(right)
+            if (left_aux and not right_aux and separator.group().strip().lower() == "and"
+                    and re.search(r"\bmust\s+be\b", left, re.I)
+                    and right.lower().startswith("in ")):
+                subject = left[:left_aux.start()].strip()
+                right = f"{subject} must be {right}"
+                right_aux = AUXILIARY.search(right)
+            if not left_aux or not right_aux:
+                continue
+            if right_aux.start() == 0:
+                subject = left[:left_aux.start()].strip()
+                if not subject:
+                    continue
+                right = f"{subject} {right}"
+            claims.extend(split_claims(left + "."))
+            claims.extend(split_claims(right + "."))
+            break
+        else:
+            claims.append(sentence)
+    return claims
+
+
 def words(text: str) -> list[str]:
-    return re.findall(r"\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%?|[a-z]+(?:-[a-z]+)*", text.lower())
+    return re.findall(r"\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%?|[a-z]+(?:['-][a-z]+)*", text.lower())
 
 
 def stem(word: str) -> str:
@@ -109,8 +143,26 @@ def content_words(text: str) -> set[str]:
     return {stem(w) for w in normalized_tokens(text) if w not in STOPWORDS}
 
 
+def topic_words(text: str) -> set[str]:
+    return {"refundable" if word == "non-refundable" else word
+            for word in content_words(text) - STANCE_WORDS}
+
+
+def subject_words(text: str) -> set[str]:
+    auxiliary = AUXILIARY.search(text)
+    return content_words(text[:auxiliary.start()]) if auxiliary else set()
+
+
 def hard_facts(text: str) -> set[str]:
     return {w for w in normalized_tokens(text) if any(c.isdigit() for c in w) or w in HARD_UNITS}
+
+
+def time_relation(text: str) -> str | None:
+    tokens = normalized_tokens(text)
+    for first, second in zip(tokens, tokens[1:]):
+        if first in {"within", "before", "after"} and second.startswith("duration:"):
+            return first
+    return None
 
 
 def is_negative(text: str) -> bool:
@@ -124,7 +176,7 @@ def is_filler(text: str) -> bool:
 def find_missing_required(reference: str, answer: str) -> list[str]:
     """Return required policy sentences not closely covered by any answer claim."""
     available = set(split_sentences(reference))
-    answer_claims = split_sentences(answer)
+    answer_claims = split_claims(answer)
     missing = []
     for fact in REQUIRED_FACTS:
         if fact not in available:
@@ -134,6 +186,7 @@ def find_missing_required(reference: str, answer: str) -> list[str]:
             len(fact_words & content_words(claim)) / len(fact_words) >= REQUIRED_COVERAGE
             and hard_facts(fact) <= hard_facts(claim)
             and is_negative(fact) == is_negative(claim)
+            and time_relation(fact) == time_relation(claim)
             for claim in answer_claims
         )
         if not covered:
@@ -144,7 +197,7 @@ def find_missing_required(reference: str, answer: str) -> list[str]:
 def check_answer(reference: str, answer: str) -> list[ClaimResult]:
     """Classify each answer sentence against its closest reference sentence."""
     references = split_sentences(reference)
-    claims = split_sentences(answer)
+    claims = split_claims(answer)
     if not claims:
         return []
     if not references:
@@ -165,13 +218,34 @@ def check_answer(reference: str, answer: str) -> list[ClaimResult]:
         missing_facts = hard_facts(claim) - hard_facts(evidence)
         conflicting_facts = bool(missing_facts and hard_facts(evidence))
         conflicting_negation = is_negative(claim) != is_negative(evidence)
-        if overlap >= CONTRADICTION_OVERLAP and (conflicting_facts or conflicting_negation):
+        topic = topic_words(claim)
+        subject = subject_words(claim)
+        same_topic_and_subject = (
+            bool(topic) and topic <= topic_words(evidence)
+            and (not subject or subject <= subject_words(evidence))
+        )
+        claim_time, evidence_time = time_relation(claim), time_relation(evidence)
+        time_topic = topic - {"within", "before", "after"}
+        time_conflict = (
+            (claim_time, evidence_time) in {("after", "within"), ("within", "after"),
+                                            ("after", "before"), ("before", "after")}
+            and bool(subject) and subject <= subject_words(evidence)
+            and bool(time_topic) and time_topic <= topic_words(evidence) - {"within", "before", "after"}
+            and hard_facts(claim) == hard_facts(evidence)
+        )
+        if overlap >= CONTRADICTION_OVERLAP and conflicting_facts:
             verdict = CONTRADICTED
-            reason = "The closest policy sentence conflicts on a hard fact or negation."
+            reason = "The closest policy sentence conflicts on a hard fact."
+        elif same_topic_and_subject and conflicting_negation:
+            verdict = CONTRADICTED
+            reason = "The closest policy sentence conflicts on negation."
+        elif time_conflict:
+            verdict = CONTRADICTED
+            reason = "The closest policy sentence conflicts on the time window."
         elif overlap < OFF_TOPIC_OVERLAP:
             verdict = OFF_TOPIC
             reason = "The claim has almost no content overlap with the policy."
-        elif overlap >= HIGH_OVERLAP and not missing_facts:
+        elif overlap >= HIGH_OVERLAP and not missing_facts and not conflicting_negation:
             verdict = SUPPORTED
             reason = "The reference sentence covers the claim and its hard facts."
         elif overlap >= SOME_OVERLAP:
