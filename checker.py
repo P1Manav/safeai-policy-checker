@@ -171,12 +171,22 @@ def main() -> None:
     args = parser.parse_args()
     if args.demo:
         policy = (Path(__file__).parent / "examples" / "policy.txt").read_text(encoding="utf-8")
+        cases = []
         for path in sorted((Path(__file__).parent / "examples").glob("answer_*.txt")):
-            print(f"\n=== {path.name} ===")
             answer = path.read_text(encoding="utf-8")
-            print(report(check_answer(policy, answer)))
+            results = check_answer(policy, answer)
+            if args.json:
+                case = {"name": path.name, "claims": [asdict(result) for result in results]}
+                if args.missing:
+                    case["missing_required"] = find_missing_required(policy, answer)
+                cases.append(case)
+                continue
+            print(f"\n=== {path.name} ===")
+            print(report(results))
             if args.missing:
                 print("Missing required facts: " + "; ".join(find_missing_required(policy, answer)))
+        if args.json:
+            print(json.dumps(cases, indent=2))
         return
     if not args.reference or not args.answer:
         parser.error("--reference and --answer are required unless --demo is used")

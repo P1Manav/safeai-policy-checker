@@ -16,6 +16,7 @@ For one answer:
 python checker.py --reference examples/policy.txt --answer examples/answer_supported.txt
 python checker.py --reference examples/policy.txt --answer examples/answer_supported.txt --json
 python checker.py --reference examples/policy.txt --answer examples/answer_supported.txt --missing
+python checker.py --demo --json --missing
 ```
 
 ## Method

@@ -1,5 +1,8 @@
+import json
 import unittest
 from pathlib import Path
+import subprocess
+import sys
 
 from checker import CONTRADICTED, OFF_TOPIC, PARTIAL, SUPPORTED, UNSUPPORTED, check_answer, find_missing_required
 
@@ -40,6 +43,19 @@ class CheckerTests(unittest.TestCase):
     def test_missing_required_facts(self):
         answer = (EXAMPLES / "answer_supported.txt").read_text(encoding="utf-8")
         self.assertEqual(["Final-sale items cannot be returned."], find_missing_required(POLICY, answer))
+
+    def test_demo_json(self):
+        checker = EXAMPLES.parent / "checker.py"
+        completed = subprocess.run(
+            [sys.executable, str(checker), "--demo", "--json", "--missing"],
+            capture_output=True, text=True, check=True,
+        )
+        cases = json.loads(completed.stdout)
+        self.assertEqual(5, len(cases))
+        supported = next(case for case in cases if case["name"] == "answer_supported.txt")
+        self.assertEqual([SUPPORTED, SUPPORTED, SUPPORTED],
+                         [claim["verdict"] for claim in supported["claims"]])
+        self.assertEqual(["Final-sale items cannot be returned."], supported["missing_required"])
 
 
 if __name__ == "__main__":
