@@ -30,6 +30,14 @@ HARD_UNITS = {
     "day", "days", "week", "weeks", "month", "months", "year", "years",
     "hour", "hours", "percent", "usd", "dollar", "dollars",
 }
+NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+DURATION_UNITS = {"day", "days", "week", "weeks"}
 NEGATIONS = {"not", "no", "never", "cannot", "can't", "non-refundable"}
 FILLER = {"hello", "hi", "hey", "thank", "thanks", "please"}
 REQUIRED_FACTS = (
@@ -69,12 +77,40 @@ def stem(word: str) -> str:
     return word
 
 
+def normalized_tokens(text: str) -> list[str]:
+    """Normalize simple durations while keeping business time distinct."""
+    tokens = words(text)
+    normalized = []
+    index = 0
+    while index < len(tokens):
+        raw = tokens[index]
+        number = str(NUMBER_WORDS[raw]) if raw in NUMBER_WORDS else raw
+        if number.isdigit():
+            offset = 1
+            business = index + 1 < len(tokens) and tokens[index + 1] == "business"
+            if business:
+                offset += 1
+            unit_index = index + offset
+            if unit_index < len(tokens) and tokens[unit_index] in DURATION_UNITS:
+                unit = tokens[unit_index]
+                if business and unit in {"week", "weeks"}:
+                    normalized.append(f"duration:{number}:business_week")
+                else:
+                    days = int(number) * (7 if unit in {"week", "weeks"} else 1)
+                    normalized.append(f"duration:{days}:{'business_day' if business else 'day'}")
+                index = unit_index + 1
+                continue
+        normalized.append(number if raw in NUMBER_WORDS and index + 1 < len(tokens) and tokens[index + 1] in HARD_UNITS else raw)
+        index += 1
+    return normalized
+
+
 def content_words(text: str) -> set[str]:
-    return {stem(w) for w in words(text) if w not in STOPWORDS}
+    return {stem(w) for w in normalized_tokens(text) if w not in STOPWORDS}
 
 
 def hard_facts(text: str) -> set[str]:
-    return {w for w in words(text) if any(c.isdigit() for c in w) or w in HARD_UNITS}
+    return {w for w in normalized_tokens(text) if any(c.isdigit() for c in w) or w in HARD_UNITS}
 
 
 def is_negative(text: str) -> bool:
