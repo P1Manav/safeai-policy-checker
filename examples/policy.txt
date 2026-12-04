@@ -1,0 +1,20 @@
+Customers may request a return within 14 days of delivery.
+Returned items must be unused.
+Returned items must be in their original packaging.
+Final-sale items cannot be returned.
+Digital gift cards are non-refundable.
+Customers should start a return by emailing returns@harbor.example.
+The email should include the order number.
+Our team sends return instructions within 2 business days.
+Customers pay return shipping for a change-of-mind return.
+We pay return shipping when an item arrives damaged.
+We provide a prepaid label for a damaged item.
+Customers must send the parcel within 7 days after receiving return instructions.
+We inspect returned items before approving a refund.
+Approved refunds go to the original payment method.
+Approved refunds are issued within 5 business days after inspection.
+Banks may take additional time to post a refund.
+Original delivery charges are not refunded for change-of-mind returns.
+Original delivery charges are refunded when the item arrives damaged.
+Customers may exchange an eligible item for a different size while stock lasts.
+An exchange does not restart the 14-day return window.
